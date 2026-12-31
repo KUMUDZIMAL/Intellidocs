@@ -1,0 +1,49 @@
+[project]
+name = "intellidocs-api"
+version = "0.1.0"
+description = "IntelliDocs FastAPI service"
+requires-python = ">=3.11"
+readme = "../../README.md"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["app", "tests"]
+extend-exclude = ["migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "C4", "SIM", "ASYNC", "S", "RUF"]
+ignore = [
+  "S101",  # asserts in tests
+  "B008",  # FastAPI Depends() in defaults
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S105", "S106"]
+"app/core/security.py" = ["S106"]
+"app/api/v1/google.py" = ["S105"]
+"app/services/search.py" = ["S608"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+exclude = "(^migrations/|^tests/)"
+
+[[tool.mypy.overrides]]
+module = ["celery.*", "kombu.*", "boto3.*", "botocore.*", "fitz.*", "pytesseract.*", "jsonschema.*", "openpyxl.*", "reportlab.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+markers = ["integration: requires a live PostgreSQL instance"]
