@@ -1,0 +1,18 @@
+{
+  "questions": [
+    {
+      "id": "revenue-change",
+      "query": "What was the change in revenue for the year?",
+      "expected_title_contains": ["Financials"],
+      "expected_pages": [1],
+      "must_contain_terms": ["Revenue"]
+    },
+    {
+      "id": "trade-payables",
+      "query": "How did trade payables move?",
+      "expected_title_contains": ["Financials"],
+      "expected_pages": [2],
+      "must_contain_terms": ["Trade payables"]
+    }
+  ]
+}
