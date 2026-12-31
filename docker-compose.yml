@@ -1,0 +1,177 @@
+name: intellidocs
+
+x-api-environment: &api-environment
+  ENV: ${ENV:-development}
+  APP_NAME: ${APP_NAME:-IntelliDocs API}
+  APP_VERSION: ${APP_VERSION:-0.1.0}
+  DEBUG: ${DEBUG:-true}
+  API_PREFIX: ${API_PREFIX:-/api/v1}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost}
+  DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://intellidocs:intellidocs@postgres:5432/intellidocs}
+  APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql+asyncpg://intellidocs_app:intellidocs_app@postgres:5432/intellidocs}
+  APP_DB_USER: ${APP_DB_USER:-intellidocs_app}
+  APP_DB_PASSWORD: ${APP_DB_PASSWORD:-intellidocs_app}
+  APP_BASE_URL: ${APP_BASE_URL:-http://localhost}
+  JWT_ISSUER: ${JWT_ISSUER:-intellidocs}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:-intellidocs-web}
+  ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-900}
+  REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  AUTH_RATE_LIMIT_ENABLED: ${AUTH_RATE_LIMIT_ENABLED:-true}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  BILLING_ALLOW_PLAN_CHANGE: ${BILLING_ALLOW_PLAN_CHANGE:-true}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost/api/v1/auth/google/callback}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/1}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/2}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  S3_BUCKET: ${S3_BUCKET:-intellidocs-dev}
+  S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://s3:9090}
+  S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:9090}
+  S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-intellidocs}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-intellidocs-secret}
+  LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+  LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash}
+  LLM_MODEL_LIGHT: ${LLM_MODEL_LIGHT:-gemini-3.5-flash-lite}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-gemini}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+  EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-50}
+  PINECONE_INDEX: ${PINECONE_INDEX:-intellidocs-dev}
+  PINECONE_HOST: ${PINECONE_HOST:-}
+  RERANK_ENABLED: ${RERANK_ENABLED:-true}
+  RERANK_MODEL: ${RERANK_MODEL:-rerank-v3.5}
+  RAG_REWRITE_ENABLED: ${RAG_REWRITE_ENABLED:-true}
+  RAG_DENSE_TOP_K: ${RAG_DENSE_TOP_K:-50}
+  RAG_BM25_TOP_K: ${RAG_BM25_TOP_K:-50}
+  RAG_FINAL_TOP_K: ${RAG_FINAL_TOP_K:-8}
+  RAG_RERANK_CANDIDATES: ${RAG_RERANK_CANDIDATES:-24}
+  RAG_RRF_K: ${RAG_RRF_K:-60}
+  CHAT_CHECKPOINTER: ${CHAT_CHECKPOINTER:-true}
+  CHAT_HISTORY_TURNS: ${CHAT_HISTORY_TURNS:-6}
+  CHAT_TOP_K: ${CHAT_TOP_K:-6}
+  CHAT_GROUNDING_THRESHOLD: ${CHAT_GROUNDING_THRESHOLD:-0.6}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+  COHERE_API_KEY: ${COHERE_API_KEY:-}
+  OCR_ENABLED: ${OCR_ENABLED:-true}
+  OCR_MIN_CHARS_PER_PAGE: ${OCR_MIN_CHARS_PER_PAGE:-40}
+  CHUNK_SIZE: ${CHUNK_SIZE:-700}
+  CHUNK_OVERLAP: ${CHUNK_OVERLAP:-100}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_JSON: ${LOG_JSON:-false}
+
+services:
+  postgres:
+    image: paradedb/paradedb:0.28.0-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-intellidocs}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-intellidocs}
+      POSTGRES_DB: ${POSTGRES_DB:-intellidocs}
+    ports:
+      - "${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  s3:
+    image: adobe/s3mock:latest
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ${S3_BUCKET:-intellidocs-dev}
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+      target: dev
+    environment: *api-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/worker.Dockerfile
+    environment: *api-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_started
+    restart: unless-stopped
+
+  beat:
+    build:
+      context: .
+      dockerfile: infra/docker/worker.Dockerfile
+    command: ["celery", "-A", "workers.celery_app:celery_app", "beat", "--loglevel=INFO"]
+    environment: *api-environment
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+      target: dev
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on:
+      - web
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

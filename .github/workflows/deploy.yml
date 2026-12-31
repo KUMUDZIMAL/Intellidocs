@@ -1,0 +1,99 @@
+name: deploy
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    name: build ${{ matrix.service }} image
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - service: api
+            dockerfile: infra/docker/api.Dockerfile
+            target: prod
+          - service: web
+            dockerfile: infra/docker/web.Dockerfile
+            target: prod
+          - service: worker
+            dockerfile: infra/docker/worker.Dockerfile
+            target: base
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lowercase owner
+        run: echo "OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER }}/intellidocs-${{ matrix.service }}:${{ github.sha }}
+            ghcr.io/${{ env.OWNER }}/intellidocs-${{ matrix.service }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: deploy to ECS
+    needs: images
+    if: ${{ vars.DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      MIGRATION_TASK: ${{ vars.MIGRATION_TASK_FAMILY }}
+      SUBNETS: ${{ vars.PRIVATE_SUBNETS }}
+      SECURITY_GROUPS: ${{ vars.SECURITY_GROUPS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: intellidocs-deploy
+
+      - name: Run database migrations
+        run: |
+          aws ecs run-task \
+            --cluster "$ECS_CLUSTER" \
+            --task-definition "$MIGRATION_TASK" \
+            --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUPS],assignPublicIp=DISABLED}" \
+            --overrides '{"containerOverrides":[{"name":"api","command":["alembic","upgrade","head"]}]}'
+
+      - name: Roll services
+        run: |
+          for service in intellidocs-api intellidocs-web intellidocs-worker intellidocs-beat; do
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" --force-new-deployment
+          done
+
+      - name: Wait for stability
+        run: |
+          for service in intellidocs-api intellidocs-web intellidocs-worker; do
+            aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$service"
+          done

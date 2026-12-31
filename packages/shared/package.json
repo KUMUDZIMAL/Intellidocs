@@ -1,0 +1,8 @@
+{
+  "name": "@intellidocs/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared API types generated from the FastAPI OpenAPI schema.",
+  "files": ["openapi.json"]
+}

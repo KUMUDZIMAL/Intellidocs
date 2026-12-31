@@ -1,0 +1,116 @@
+name: intellidocs-prod
+
+# Production compose: managed PostgreSQL/Redis/S3 are provided via .env.prod.
+# Build/run:
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml build
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
+#
+# Required in .env.prod: DATABASE_URL, APP_DATABASE_URL, REDIS_URL, S3_BUCKET,
+# JWT_PRIVATE_KEY/JWT_PUBLIC_KEY, GEMINI_API_KEY, PINECONE_API_KEY, PUBLIC_ORIGIN.
+# Prefer an IAM task role over static AWS keys on AWS.
+
+x-app-environment: &app-environment
+  ENV: production
+  COOKIE_SECURE: "true"
+  LOG_JSON: "true"
+  CORS_ORIGINS: ${PUBLIC_ORIGIN:?PUBLIC_ORIGIN is required}
+  APP_BASE_URL: ${PUBLIC_ORIGIN:?PUBLIC_ORIGIN is required}
+
+x-app-env-file: &app-env-file
+  - .env.prod
+
+services:
+  migrate:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+      target: prod
+    image: intellidocs-api:${TAG:-latest}
+    command: ["alembic", "upgrade", "head"]
+    env_file: *app-env-file
+    environment: *app-environment
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+      target: prod
+    image: intellidocs-api:${TAG:-latest}
+    env_file: *app-env-file
+    environment:
+      <<: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/worker.Dockerfile
+    image: intellidocs-worker:${TAG:-latest}
+    env_file: *app-env-file
+    environment: *app-environment
+    command: ["celery", "-A", "workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=ingest,embed,report,maint", "--concurrency=2"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  beat:
+    image: intellidocs-worker:${TAG:-latest}
+    env_file: *app-env-file
+    environment: *app-environment
+    command: ["celery", "-A", "workers.celery_app:celery_app", "beat", "--loglevel=INFO"]
+    depends_on:
+      - worker
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+      target: prod
+    image: intellidocs-web:${TAG:-latest}
+    env_file: *app-env-file
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      api:
+        condition: service_healthy
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/ || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      # For direct TLS (no ALB), switch to nginx.prod.conf and mount certs:
+      # - ./infra/nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      # - ./infra/nginx/certs:/etc/nginx/certs:ro
+    ports:
+      - "80:80"
+      # - "443:443"
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped

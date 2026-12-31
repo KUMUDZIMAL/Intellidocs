@@ -1,0 +1,29 @@
+# Development overrides: bind-mount source for hot reload.
+# Applied automatically by `docker compose up`.
+
+services:
+  api:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    volumes:
+      - ./apps/api:/app
+
+  worker:
+    volumes:
+      - ./apps/api:/app
+      - ./workers:/app/workers
+
+  beat:
+    volumes:
+      - ./apps/api:/app
+      - ./workers:/app/workers
+
+  web:
+    environment:
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ./apps/web:/repo/apps/web
+      - web_node_modules:/repo/apps/web/node_modules
+
+volumes:
+  web_node_modules:
